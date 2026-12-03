@@ -31,6 +31,7 @@ public sealed class MainForm : Form
     // Controls.
     private Panel _top = null!;
     private Button _btnReload = null!;
+    private Button _btnRefreshFiles = null!;
     private Button _btnDryRun = null!;
     private Button _btnTest = null!;
     private Button _btnRun = null!;
@@ -166,6 +167,8 @@ public sealed class MainForm : Form
         var x = 10;
         _btnReload = AddButton(_top, "Reload OneNote", ref x);
         _btnReload.Click += (_, _) => RunSta(DoReloadOneNote);
+        _btnRefreshFiles = AddButton(_top, "Refresh files", ref x);
+        _btnRefreshFiles.Click += (_, _) => DoRefreshFiles();
         _btnDryRun = AddButton(_top, "Dry run", ref x);
         _btnDryRun.Click += (_, _) => RunSta(() => DoRun(dryRun: true));
         _btnTest = AddButton(_top, "Test page", ref x);
@@ -394,30 +397,38 @@ public sealed class MainForm : Form
             string inst = InstOf(f);
             bool enabled = true;
             bool date = false;
-            string title = Core.DefaultTitle(f);
-            bool customized = false;
             if (_map.Files.TryGetValue(f.FileName, out var fs))
             {
                 enabled = fs.Enabled;
                 date = fs.Date;
-                if (!string.IsNullOrWhiteSpace(fs.Title))
-                {
-                    title = fs.Title;   // the user's explicit title (respect it as-is)
-                    customized = true;
-                }
             }
-            // Put the holder's first name into the editable Title cell when the title is still
-            // the default (not customized), so it is visible and editable. Once saved, the name
-            // is part of the title, so it is not prepended a second time.
-            if (!customized)
-                title = Core.TitleWithOwner(f, title);
-            // Guarantee the Title is never blank: fall back file name -> institution -> "Statement".
-            if (string.IsNullOrWhiteSpace(title))
-                title = !string.IsNullOrWhiteSpace(f.FileName) ? Path.GetFileNameWithoutExtension(f.FileName)
-                      : (!string.IsNullOrWhiteSpace(f.Institution) ? f.Institution : "Statement");
-            int r = _fileGrid.Rows.Add(enabled, inst, f.FileName, "Open", date, title, "Reset", "");
+            int r = _fileGrid.Rows.Add(enabled, inst, f.FileName, "Open", date, BaseTitleFor(f), "Reset", "");
         }
         _updating = false;
+    }
+
+    /// <summary>
+    /// The value that goes into a file row's Title cell: the user's explicit title when
+    /// saved (respect it as-is), else the default title with the holder's first name
+    /// prepended (so it is visible and editable; once saved the name is part of the
+    /// title and is not prepended a second time). Never blank: falls back file name
+    /// -> institution -> "Statement".
+    /// </summary>
+    private string BaseTitleFor(StatementFile f)
+    {
+        string title = Core.DefaultTitle(f);
+        bool customized = false;
+        if (_map.Files.TryGetValue(f.FileName, out var fs) && !string.IsNullOrWhiteSpace(fs.Title))
+        {
+            title = fs.Title;
+            customized = true;
+        }
+        if (!customized)
+            title = Core.TitleWithOwner(f, title);
+        if (string.IsNullOrWhiteSpace(title))
+            title = !string.IsNullOrWhiteSpace(f.FileName) ? Path.GetFileNameWithoutExtension(f.FileName)
+                  : (!string.IsNullOrWhiteSpace(f.Institution) ? f.Institution : "Statement");
+        return title;
     }
 
     /// <summary>
@@ -974,6 +985,48 @@ public sealed class MainForm : Form
     // ------------------------------------------------------------------
     // Actions
     // ------------------------------------------------------------------
+
+    /// <summary>
+    /// Refresh the file list from the data folder (statements.json, written by
+    /// StatementOrganizer from the input folder) so newly organized files show up
+    /// without restarting the app. Unsaved per-file edits (On / Date / Title) made
+    /// in the grid are carried over, so a refresh does not wipe them.
+    /// </summary>
+    private void DoRefreshFiles()
+    {
+        try
+        {
+            // Carry the grid's current per-file settings into the in-memory map (NOT to
+            // disk), so RefreshFileGrid below re-applies them to the fresh rows.
+            foreach (DataGridViewRow row in _fileGrid.Rows)
+            {
+                string file = row.Cells[_colFile.Index].Value?.ToString() ?? "";
+                if (file.Length == 0) continue;
+                var fs = _map.Files.TryGetValue(file, out var existing) ? existing : new FileSetting { Enabled = true, Date = false };
+                fs.Enabled = (bool)(row.Cells[_colEnabled.Index].Value ?? fs.Enabled);
+                fs.Date = (bool)(row.Cells[_colDate.Index].Value ?? fs.Date);
+                // Only adopt the Title when it differs from the displayed default —
+                // otherwise the computed default (owner name prepended) would be saved
+                // as an explicit title and prepended a second time on the next refresh.
+                var f = _files.FirstOrDefault(x => string.Equals(x.FileName, file, StringComparison.OrdinalIgnoreCase));
+                string current = row.Cells[_colTitle.Index].Value?.ToString() ?? "";
+                if (f != null && !string.IsNullOrWhiteSpace(current) && current != BaseTitleFor(f))
+                    fs.Title = current;
+                _map.Files[file] = fs;
+            }
+
+            _files = Core.LoadStatements(_outDir);
+            int good = _files.Count(f => !f.Error && f.Statements.Count > 0);
+            Log($"Refreshed file list from {_outDir}: {_files.Count} file(s) ({good} usable).");
+            RefreshFileGrid();
+            RefreshInfo();
+        }
+        catch (Exception e)
+        {
+            Log("Refresh files failed: " + e.Message, error: true);
+            if (e.InnerException != null) Log("  inner: " + e.InnerException.Message, error: true);
+        }
+    }
 
     private void DoReloadOneNote()
     {
