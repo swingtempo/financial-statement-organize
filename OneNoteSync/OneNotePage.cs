@@ -163,9 +163,9 @@ namespace OneNoteSync
             return sb.ToString();
         }
 
-        // Renders the Holdings column so it is easy to scan: each holding is a small two-line
-        // block - the security name on its own line, then its quantity + value indented below -
-        // with a blank line between holdings for visual separation.
+        // Renders the Holdings column so it is easy to scan: each holding is a small block -
+        // the security name on its own line, then its quantity and value each on their own
+        // indented line - with a blank line between holdings for visual separation.
         static string HoldingsCell(string now, List<Holding> holdings)
         {
             var sb = new StringBuilder();
@@ -178,16 +178,25 @@ namespace OneNoteSync
                     if (any) sb.Append(OE(now, ""));          // blank line between holdings
                     any = true;
                     sb.Append(OE(now, h.Name ?? ""));         // name on its own line
-                    var detail = new List<string>();
-                    if (!string.IsNullOrWhiteSpace(h.Quantity)) detail.Add(h.Quantity!);
-                    if (!string.IsNullOrWhiteSpace(h.Value)) detail.Add("$" + h.Value!);
-                    if (detail.Count > 0)
-                        sb.Append(OE(now, "   " + string.Join("  \u2014  ", detail)));
+                    if (!string.IsNullOrWhiteSpace(h.Quantity))
+                        sb.Append(OE(now, "   " + h.Quantity!.Trim()));   // quantity line
+                    if (!string.IsNullOrWhiteSpace(h.Value))
+                        sb.Append(OE(now, "   " + Money(h.Value!)));       // value line
                 }
             }
             if (!any) sb.Append(OE(now, ""));                 // empty cell when no holdings
             sb.Append("</one:OEChildren></one:Cell>");
             return sb.ToString();
+        }
+
+        /// <summary>Formats a value with a leading "$" - but never doubles a "$" the
+        /// source value already carries (e.g. "$17.06" or "-$17.06").</summary>
+        static string Money(string v)
+        {
+            v = (v ?? "").Trim();
+            if (v.Contains('$')) return v;                    // already carries a "$"
+            if (v.StartsWith("-")) return "$" + v;            // "-1,234" -> "$-1,234"
+            return "$" + v;
         }
 
         static string OEOpen(string now)
